@@ -131,19 +131,17 @@ test("same-instant readings and one-shot outcomes retain their existing behavior
   assert.deepEqual(retryStartCutoffViolations(r), []);
 });
 
-test("same claim closure retries only storage_busy and bounds pause", async () => {
+test("storage contention retries with bounded jitter and returns the successful claim", async () => {
   let nowMs = 0;
   let calls = 0;
-  const record = Object.freeze({ identity: "synthetic-same-claim" });
-  const seen = [];
   const report = await runFixtureClaimWithRetry({
-    claim: async () => { seen.push(record); if (++calls === 1) throw busy(); return { claimed: true }; },
+    claim: async () => { if (++calls === 1) throw busy(); return { claimed: true }; },
     retryStorageBusy: { deadlineMs: 20, delayMs: 2, jitterMs: 5 }, childIndex: 3,
     now: () => nowMs,
     pause: async (delay) => { assert.ok(delay >= 2 && delay < 7); nowMs += delay; }
   });
   assert.equal(calls, 2);
-  assert.ok(seen.every((r) => r === record));
+  assert.equal(report.result?.claimed, true);
   assert.deepEqual(retryStartCutoffViolations(JSON.parse(JSON.stringify(report))), []);
 });
 
