@@ -211,59 +211,41 @@ add("known zero remains distinct from an unknown price component", async () => {
   assertNoOrder(unknown.harness);
 });
 
-add("included unknown tax is preserved while a reconciled total remains exact", async () => {
-  const { harness, result } = await quoteOnce({ response: providerQuote({
-    breakdown: {
-      production: { state: "known", decimal: "12.50" },
-      shipping: { state: "known", decimal: "3.00" },
-      tax: { state: "unknown", reasonCode: "not_disclosed" },
-      fee: { state: "known", decimal: "0.25" }
-    },
-    taxBasis: "included",
-    total: { state: "known", decimal: "15.75" }
-  }) });
-  assert.equal(result.quote.breakdown.taxBasis, "included");
-  assert.equal(result.quote.breakdown.tax.state, "unknown");
-  assert.deepEqual(result.quote.breakdown.reconciliation, {
-    state: "reconciled",
-    expectedTotal: { currency: "USD", scale: 2, decimal: "15.75", minorUnits: "1575" }
-  });
-  assert.equal(result.quote.status, "incomplete");
-  assert.equal(result.quote.breakdown.total.value.decimal, "15.75");
-  assertNoOrder(harness);
-});
+add("included tax preserves the exact total and requires known tax within that total", async () => {
+  const total = { currency: "USD", scale: 2, decimal: "15.75", minorUnits: "1575" };
+  const base = providerQuote({ taxBasis: "included", total: { state: "known", decimal: total.decimal } });
+  const withTax = (tax) => ({ ...base, breakdown: { ...base.breakdown, tax } });
+  const unknownTax = { state: "unknown", reasonCode: "not_disclosed" };
 
-add("known included tax may be positive or zero but cannot exceed the inclusive total", async () => {
-  for (const tax of ["0.50", "0.00"]) {
-    const { harness, result } = await quoteOnce({ response: providerQuote({
-      breakdown: {
-        production: { state: "known", decimal: "12.50" },
-        shipping: { state: "known", decimal: "3.00" },
-        tax: { state: "known", decimal: tax },
-        fee: { state: "known", decimal: "0.25" }
-      },
-      taxBasis: "included",
-      total: { state: "known", decimal: "15.75" }
-    }) });
-    assert.equal(result.quote.breakdown.taxBasis, "included");
-    assert.equal(result.quote.breakdown.tax.state, "known");
-    assert.equal(result.quote.breakdown.tax.value.decimal, tax);
-    assert.equal(result.quote.breakdown.total.value.decimal, "15.75");
-    assert.equal(result.quote.breakdown.reconciliation.state, "reconciled");
-    assert.equal(result.quote.status, "complete");
+  for (const [tax, status] of [
+    [{ state: "known", decimal: "0.50" }, "complete"],
+    [{ state: "known", decimal: "0.00" }, "complete"],
+    [{ state: "known", decimal: "15.75" }, "complete"],
+    [unknownTax, "incomplete"]
+  ]) {
+    const { request, harness, result } = await quoteOnce({ response: withTax(tax) });
+    const { quote } = result;
+    assert.equal(quote.breakdown.taxBasis, "included");
+    assert.equal(quote.breakdown.tax.state, tax.state);
+    if (tax.state === "known") {
+      assert.equal(quote.breakdown.tax.value.decimal, tax.decimal);
+    } else {
+      assert.deepEqual(quote.breakdown.tax, unknownTax);
+      const current = await evaluatePrivateQuoteCurrent(quote, request, harness.dependencies);
+      assert.deepEqual(current, {
+        status: "incomplete",
+        reasons: ["quote_incomplete"],
+        requiredActions: ["requote", "renew_external_authorization"],
+        quoteMayBePresentedForExternalReview: false
+      });
+    }
+    assert.deepEqual(quote.breakdown.total, { state: "known", value: total });
+    assert.deepEqual(quote.breakdown.reconciliation, { state: "reconciled", expectedTotal: total });
+    assert.equal(quote.status, status);
     assertNoOrder(harness);
   }
 
-  const impossible = quoteHarness({ response: providerQuote({
-    breakdown: {
-      production: { state: "known", decimal: "12.50" },
-      shipping: { state: "known", decimal: "3.00" },
-      tax: { state: "known", decimal: "15.76" },
-      fee: { state: "known", decimal: "0.25" }
-    },
-    taxBasis: "included",
-    total: { state: "known", decimal: "15.75" }
-  }) });
+  const impossible = quoteHarness({ response: withTax({ state: "known", decimal: "15.76" }) });
   await expectQuoteError(executePrivateQuote(await requestFor(), impossible.dependencies), "provider_response_invalid");
   assert.equal(impossible.calls.quote, 1);
   assertNoOrder(impossible);
